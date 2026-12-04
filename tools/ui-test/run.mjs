@@ -175,6 +175,33 @@ async function runTests({ base, db, password, chrome }) {
       () => document.querySelector('form[data-picker-form]').dataset.testMark !== 'a'
     );
     check('A. 干净页面 5s 轮询正常换块', swappedWhileClean);
+    // 轮询只换 #detail-root，弹窗在 root 外；绑定不能指向已被换掉的旧表单。
+    check('A2. 换块后已选影院 chip 保留',
+      (await page.locator('[data-cinema-chips] .chip').count()) === 2,
+      String(await page.locator('[data-cinema-chips] .chip').count()));
+    check('A3. 换块后影院标签未重置为“选择影院”',
+      (await page.locator('[data-cinema-label]').innerText()) !== '选择影院',
+      await page.locator('[data-cinema-label]').innerText());
+    await page.locator('[data-cinema-open]').click();
+    await sleep(400);
+    const cinemaOpenedAfterPoll = await page.evaluate(
+      () => document.getElementById('cinema-dialog')?.open === true
+    );
+    check('A4. 换块后影院选择器仍可打开', cinemaOpenedAfterPoll);
+    if (cinemaOpenedAfterPoll) {
+      await page.locator('[data-cinema-done]').click();
+      await sleep(200);
+    }
+    await page.locator('[data-movie-open]').click();
+    await sleep(400);
+    const movieOpenedAfterPoll = await page.evaluate(
+      () => document.getElementById('movie-dialog')?.open === true
+    );
+    check('A5. 换块后电影选择器仍可打开', movieOpenedAfterPoll);
+    if (movieOpenedAfterPoll) {
+      await page.locator('[data-movie-close]').click();
+      await sleep(200);
+    }
 
     // ---------- B. 改 IMAX 后暂停轮询，改动不被冲掉 ----------
     const imax = page.locator('input[name="imax_only"]');
