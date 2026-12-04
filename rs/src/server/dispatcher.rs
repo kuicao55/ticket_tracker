@@ -408,15 +408,23 @@ pub async fn maybe_dispatch_autolock(state: Arc<AppState>, event: &Value) {
             }
         }
         let date = t.get("date").and_then(|v| v.as_str()).unwrap_or("");
+        // Gofer booker 要求 `--imax-only` 必须配 `--show-time-range`，且范围小时
+        // 只能是 00..=23（结束用 23:59）。所以这里始终给出显式范围：
+        // - `TimeSpec::All` 的 hour_range_for_date 返回 None，但语义是全天；
+        // - 没有 time_spec 时保持 None；
+        // - 边界 24 点统一收敛到 23:59。
         let time_range = NaiveDate::parse_from_str(date, "%Y-%m-%d")
             .ok()
-            .and_then(|d| time_spec.as_ref().and_then(|ts| ts.hour_range_for_date(d)))
-            .and_then(|(lo, hi)| {
-                if lo == 0 && hi >= 24 {
-                    None
-                } else {
-                    Some(format!("{:02}:00-{:02}:00", lo, hi.min(24)))
-                }
+            .and_then(|d| match time_spec.as_ref() {
+                Some(TimeSpec::All) => Some("00:00-23:59".to_string()),
+                Some(ts) => ts.hour_range_for_date(d).map(|(lo, hi)| {
+                    if hi >= 24 {
+                        format!("{:02}:00-23:59", lo)
+                    } else {
+                        format!("{:02}:00-{:02}:00", lo, hi)
+                    }
+                }),
+                None => None,
             });
         let body = json!({
             "event_id": format!("{}:{}", event_id, cid),

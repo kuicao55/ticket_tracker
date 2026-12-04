@@ -12,12 +12,16 @@ use ticket_tracker::time_spec::TimeSpec;
 use tower::ServiceExt;
 
 async fn make_watch(db: &Db, auto_lock: bool) -> String {
+    make_watch_with(db, auto_lock, "2026-11-12 19:00-22:00", false).await
+}
+
+async fn make_watch_with(db: &Db, auto_lock: bool, time_spec: &str, imax_only: bool) -> String {
     db.create_or_reuse_watch(&NewWatch {
         movie_id: 1545360,
         movie_name: Some("奥德赛".into()),
         cinemas: vec!["37534".into()],
-        time_spec: TimeSpec::parse("2026-11-12 19:00-22:00").unwrap().to_json(),
-        imax_only: false,
+        time_spec: TimeSpec::parse(time_spec).unwrap().to_json(),
+        imax_only,
         created_by: None,
         visibility: "public".into(),
         scope: "cinema".into(),
@@ -159,6 +163,68 @@ async fn autolock_skips_watch_without_switch() {
     )
     .await;
     assert!(captured.lock().unwrap().is_empty());
+}
+
+async fn capture_first_lock_request(time_spec: &str, imax_only: bool) -> Value {
+    async fn mock_lock(
+        State(cap): State<Arc<Mutex<Vec<Value>>>>,
+        Json(body): Json<Value>,
+    ) -> StatusCode {
+        cap.lock().unwrap().push(body);
+        StatusCode::ACCEPTED
+    }
+    let db = Db::connect_memory().await.unwrap();
+    let state = AppState::new(db.clone());
+    let wid = make_watch_with(&db, true, time_spec, imax_only).await;
+
+    let captured: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let app = Router::new()
+        .route("/lock", post(mock_lock))
+        .with_state(captured.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    db.set_setting("agent_url", &format!("http://{}", addr))
+        .await
+        .unwrap();
+
+    dispatcher::maybe_dispatch_autolock(
+        state,
+        &json!({
+            "event_id": "evt_range",
+            "watch_id": wid,
+            "triggers": [{
+                "cinema_id": "37534",
+                "cinema_name": "测试影院",
+                "date": "2026-11-12",
+                "added": []
+            }]
+        }),
+    )
+    .await;
+
+    let reqs = captured.lock().unwrap().clone();
+    assert_eq!(reqs.len(), 1, "expected one lock request");
+    reqs[0].clone()
+}
+
+#[tokio::test]
+async fn autolock_all_time_with_imax_sends_explicit_full_day_range() {
+    // 「不限」+ 只看 IMAX：以前会发 time_range=null，Gofer 直接参数校验失败。
+    let req = capture_first_lock_request("不限", true).await;
+    assert_eq!(req["time_range"], "00:00-23:59");
+    assert_eq!(req["imax_only"], true);
+}
+
+#[tokio::test]
+async fn autolock_range_ending_at_24_never_sends_24_00() {
+    // DailyHours 包含 23 点 -> (17, 24)，booker 只接受小时 <= 23。
+    let req = capture_first_lock_request("17:00-24:00", false).await;
+    assert_eq!(req["time_range"], "17:00-23:59");
+
+    // 全天 Intervals（例如只给日期）同样收敛成显式全天范围。
+    let req = capture_first_lock_request("2026-11-12", false).await;
+    assert_eq!(req["time_range"], "00:00-23:59");
 }
 
 #[tokio::test]
