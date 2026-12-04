@@ -256,7 +256,9 @@
       </div>
       {% endif %}
 
-      <div class="card">
+      {# 过滤条件是编辑表单，不能被 5s 轮询换掉：hx-preserve 保留当前 DOM
+         （含未保存改动、JS 绑定和弹窗触发按钮），只刷新状态/指标区域。 #}
+      <div class="card" id="watch-filter" hx-preserve="true">
         <div class="card-head">
           <div>
             <p class="eyebrow">Filter</p>

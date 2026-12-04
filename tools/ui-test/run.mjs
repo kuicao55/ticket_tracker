@@ -148,6 +148,18 @@ async function runTests({ base, db, password, chrome }) {
         () => document.querySelector('form[data-picker-form]')?.dataset.testMark === 'b'
       );
     }
+    // 状态区在 #detail-root 内、过滤表单在 hx-preserve 卡片内：
+    // root marker 消失 = 轮询确实换了状态区；form marker 还在 = 表单没被换。
+    async function setRootMarker() {
+      await page.evaluate(() => {
+        document.querySelector('#detail-root').dataset.testRoot = 'b';
+      });
+    }
+    async function rootMarkerPresent() {
+      return page.evaluate(
+        () => document.querySelector('#detail-root')?.dataset.testRoot === 'b'
+      );
+    }
     async function saveFilter() {
       await Promise.all([
         page.waitForNavigation({ waitUntil: 'domcontentloaded' }),
@@ -167,14 +179,11 @@ async function runTests({ base, db, password, chrome }) {
 
     // ---------- A. 干净页面 5s 轮询仍会刷新 ----------
     await gotoDetail();
-    await page.evaluate(() => {
-      document.querySelector('form[data-picker-form]').dataset.testMark = 'a';
-    });
+    await setRootMarker();
+    await setFormMarker();
     await sleep(6500);
-    const swappedWhileClean = await page.evaluate(
-      () => document.querySelector('form[data-picker-form]').dataset.testMark !== 'a'
-    );
-    check('A. 干净页面 5s 轮询正常换块', swappedWhileClean);
+    check('A. 干净页面 5s 轮询仍刷新状态区', !(await rootMarkerPresent()));
+    check('A1. 干净轮询不替换过滤表单（保留编辑状态与绑定）', await formMarkerPresent());
     // 轮询只换 #detail-root，弹窗在 root 外；绑定不能指向已被换掉的旧表单。
     check('A2. 换块后已选影院 chip 保留',
       (await page.locator('[data-cinema-chips] .chip').count()) === 2,
@@ -209,9 +218,11 @@ async function runTests({ base, db, password, chrome }) {
     await imax.check();
     await blurToBody(); // 焦点离开 input：旧代码在这种状态下会被轮询覆盖
     await setFormMarker();
+    await setRootMarker();
     await sleep(6500);
     check('B1. 勾选 IMAX 后 6.5s 仍是勾选状态', await imax.isChecked());
-    check('B2. 有未保存改动时不发生换块', await formMarkerPresent());
+    check('B2. 有未保存改动时状态区也暂停轮询',
+      (await rootMarkerPresent()) && await formMarkerPresent());
 
     // ---------- C. 保存 IMAX 并落库 ----------
     await saveFilter();
@@ -223,14 +234,10 @@ async function runTests({ base, db, password, chrome }) {
 
     // ---------- D. 先经历一次 HTMX 换块，再验证日期弹窗重新绑定 ----------
     await gotoDetail();
-    await page.evaluate(() => {
-      document.querySelector('form[data-picker-form]').dataset.testMark = 'a';
-    });
+    await setRootMarker();
     await sleep(6500);
-    const swapped = await page.evaluate(
-      () => document.querySelector('form[data-picker-form]').dataset.testMark !== 'a'
-    );
-    check('D1. 换块已发生（后续操作针对新 DOM）', swapped);
+    const swapped = !(await rootMarkerPresent());
+    check('D1. 状态区换块已发生（后续操作针对新 DOM）', swapped);
 
     await page.locator('[data-time-mode="dates"]').click();
     await page.locator('[data-date-trigger]').first().click();
@@ -282,8 +289,10 @@ async function runTests({ base, db, password, chrome }) {
 
     await blurToBody();
     await setFormMarker();
+    await setRootMarker();
     await sleep(6500);
-    check('F4. 影院改动 6.5s 后仍保留', (await chips.count()) === 1 && await formMarkerPresent());
+    check('F4. 影院改动 6.5s 后仍保留（轮询暂停）',
+      (await chips.count()) === 1 && await rootMarkerPresent() && await formMarkerPresent());
 
     await saveFilter();
     const remaining = sqlite(`SELECT group_concat(cinema_id) FROM watch_cinemas WHERE watch_id='${WATCH}'`);
@@ -299,9 +308,11 @@ async function runTests({ base, db, password, chrome }) {
     check('G1. 点击后 19 点取消选中', !(await cell19.getAttribute('class')).includes('on'));
     await blurToBody();
     await setFormMarker();
+    await setRootMarker();
     await sleep(6500);
     check('G2. 6.5s 后 19 点仍为未选中', !(await cell19.getAttribute('class')).includes('on'));
-    check('G3. 有未保存改动时不发生换块', await formMarkerPresent());
+    check('G3. 有未保存改动时状态区也暂停轮询',
+      (await rootMarkerPresent()) && await formMarkerPresent());
     const specG = JSON.parse(await page.locator('[data-time-value]').inputValue());
     const hoursG = [];
     for (const it of specG.intervals) {
@@ -316,9 +327,11 @@ async function runTests({ base, db, password, chrome }) {
     check('G6. 移除后只剩一个日期段', (await segs.count()) === 1, String(await segs.count()));
     await blurToBody();
     await setFormMarker();
+    await setRootMarker();
     await sleep(6500);
     check('G7. 6.5s 后仍只有一个日期段', (await segs.count()) === 1, String(await segs.count()));
-    check('G8. 有未保存改动时不发生换块', await formMarkerPresent());
+    check('G8. 有未保存改动时状态区也暂停轮询',
+      (await rootMarkerPresent()) && await formMarkerPresent());
 
     // ---------- H. 页面无 JS 错误 ----------
     check('H. 无 pageerror / console.error', pageErrors.length === 0, pageErrors.join(' | '));
