@@ -11,7 +11,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::{Local, NaiveDate};
+use chrono::NaiveDate;
 use serde_json::{json, Value};
 
 use super::{now_secs, AppState};
@@ -489,65 +489,6 @@ pub async fn maybe_dispatch_autolock(state: Arc<AppState>, event: &Value) {
             state.push_event("lock", Some(wid), format!("✗ 自动锁票重试后仍失败：{}", e));
         }
     }
-}
-
-/// agent 回调锁票结果后，沿该 watch 的渠道发结果通知。
-pub async fn dispatch_lock_result(
-    state: Arc<AppState>,
-    watch_id: &str,
-    title: &str,
-    message: &str,
-    buy_url: Option<String>,
-) {
-    let settings = match Settings::load(&state.db).await {
-        Ok(s) => s,
-        Err(_) => return,
-    };
-    if let Some(w) = settings.silent() {
-        if w.contains(Local::now()) {
-            return;
-        }
-    }
-    let channels = match state.db.watch_channels(watch_id).await {
-        Ok(c) => c,
-        Err(_) => return,
-    };
-    let bindings = state
-        .db
-        .watch_channel_bindings(watch_id)
-        .await
-        .unwrap_or_default();
-    let event = json!({
-        "event_id": format!("lock_result_{}", &uuid::Uuid::new_v4().to_string()[..8]),
-        "watch_id": watch_id,
-        "type": "lock_result",
-    });
-    let mut set = tokio::task::JoinSet::new();
-    for ch in channels.iter().filter(|c| c.channel_type != "autolock") {
-        let st = state.clone();
-        let ch = ch.clone();
-        let cfg = effective_channel_config(&ch, bindings.get(&ch.id));
-        let title = title.to_string();
-        let message = message.to_string();
-        let buy_url = buy_url.clone();
-        let ev = event.clone();
-        let settings = settings.clone();
-        set.spawn(async move {
-            let _ = deliver_channel(
-                &st,
-                &ch,
-                &cfg,
-                &title,
-                &message,
-                buy_url.as_deref(),
-                &ev,
-                &settings,
-                true,
-            )
-            .await;
-        });
-    }
-    while set.join_next().await.is_some() {}
 }
 
 #[cfg(test)]

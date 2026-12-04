@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 
 use super::{now_secs, AppState};
 use crate::db::{NewWatch, Settings, WatchPatch};
-use crate::lock::{self, LockResult};
+use crate::lock::LockResult;
 use crate::maoyan;
 use crate::service;
 use crate::time_spec::TimeSpec;
@@ -1023,15 +1023,15 @@ async fn agent_lock_result(
         }
     }
 
-    let (status, tries, retry_note) = match result {
+    let (status, tries) = match result {
         LockResult::Ok => {
             st.db
                 .mark_lock_ok(&req.watch_id, &req.cinema_id, req.event_id.as_deref())
                 .await
                 .map_err(internal)?;
-            ("ok".to_string(), 0, String::new())
+            ("ok".to_string(), 0)
         }
-        LockResult::DryRun => ("dry_run".to_string(), 0, String::new()),
+        LockResult::DryRun => ("dry_run".to_string(), 0),
         other => {
             let row = st
                 .db
@@ -1045,15 +1045,12 @@ async fn agent_lock_result(
                 )
                 .await
                 .map_err(internal)?;
-            let note = if row.status == "exhausted" {
-                "已耗尽重试额度，不再自动尝试".to_string()
-            } else {
-                "稍后自动重试".to_string()
-            };
-            (row.status, row.tries, note)
+            (row.status, row.tries)
         }
     };
 
+    // 锁票结果只更新本服务的 lock_state / 面板事件。
+    // 通知由 Gofer 自己按它的锁票通知配置发送；这里不再 fan-out 到 watch 的其它渠道。
     let movie = if req.movie_name.is_empty() {
         watch.movie_name.clone()
     } else {
@@ -1064,61 +1061,24 @@ async fn agent_lock_result(
     } else {
         req.cinema_name.clone()
     };
-    let (title, body) = match result {
-        LockResult::Ok => (
-            "🔒 自动锁票成功".to_string(),
-            format!(
-                "🎞 {}
-🏛 {}
-📅 {} 起｜🕒 用时 {:.1}s
-📋 {}
-
-⚠️ {} 分钟内到猫眼 App 完成支付",
-                movie,
-                cinema,
-                req.show_date,
-                req.elapsed_sec,
-                req.summary,
-                lock::PAY_WINDOW_MINUTES
-            ),
-        ),
-        LockResult::DryRun => (
-            "🧪 自动锁票 dry-run（未真锁）".to_string(),
-            format!(
-                "🎞 {}
-🏛 {}
-📋 {}",
-                movie, cinema, req.summary
-            ),
-        ),
-        other => (
-            "⚠️ 自动锁票失败".to_string(),
-            format!(
-                "🎞 {}
-🏛 {}
-📋 {}
-
-原因：{}
-🔁 {}",
-                movie,
-                cinema,
-                req.summary,
-                other.label(),
-                retry_note
-            ),
-        ),
+    let title = match result {
+        LockResult::Ok => "🔒 自动锁票成功",
+        LockResult::DryRun => "🧪 自动锁票 dry-run（未真锁）",
+        _ => "⚠️ 自动锁票失败",
     };
     st.push_event(
         "lock",
         Some(&req.watch_id),
-        format!("{} {}（{}）", title, cinema, result.label()),
+        format!(
+            "{} {} @ {} {}（{}，{:.1}s）",
+            title,
+            movie,
+            cinema,
+            req.show_date,
+            result.label(),
+            req.elapsed_sec
+        ),
     );
-    let st2 = st.clone();
-    let wid = req.watch_id.clone();
-    let buy_url = maoyan::buy_pc_url_owned(&req.cinema_id);
-    tokio::spawn(async move {
-        super::dispatcher::dispatch_lock_result(st2, &wid, &title, &body, Some(buy_url)).await;
-    });
     Ok(Json(json!({
         "ok": true, "status": status, "tries": tries,
         "result": result.label(), "event_id": req.event_id,

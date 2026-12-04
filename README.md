@@ -407,7 +407,8 @@ watch 触发
   自动锁票渠道最多只提交这一个影院。Gofer 侧无需改动。
 - 全城扫描在同一个 monitor 任务内并发探测；city 错误和投递最终失败都会进入全局健康。
 - 通知 / 锁票失败会重试一次（webhook 层原本已有多次重试），仍失败则标记健康异常。
-- 锁票结果可以通过 Gofer 的 `callback_url` best-effort 回调到主服务，更新 `lock_state`。
+- 锁票结果可以通过 Gofer 的 `callback_url` best-effort 回调到主服务，仅更新 `lock_state`
+  和面板事件；锁票结果通知由 Gofer 自己发送，主服务不会转发到该 watch 的其它渠道。
 
 详见 [`docs/SERVER.md`](docs/SERVER.md)。
 

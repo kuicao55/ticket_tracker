@@ -319,6 +319,8 @@ watch 触发
 
 约束：
 
+- 各通知渠道彼此独立：watch 触发时分别投递；自动锁票只把任务交给 Gofer，锁票结果通知由
+  Gofer 自己发送，主服务收到结果回调后只更新 `lock_state` / 面板事件，不再 fan-out 到其它渠道。
 - 只有 watch 级 `auto_lock=true`（即 `AUTO LOCK` 渠道已绑定）才锁；没有全局总闸。
 - 同一 watch × 影院成功后不再重复锁；失败按 `lock_max_retries` 消耗重试。
 - 过滤条件变化会清空该 watch 的 `lock_state`。

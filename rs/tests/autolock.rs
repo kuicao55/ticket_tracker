@@ -228,6 +228,72 @@ async fn autolock_range_ending_at_24_never_sends_24_00() {
 }
 
 #[tokio::test]
+async fn lock_result_does_not_fan_out_to_other_watch_channels() {
+    // 通知渠道彼此独立：锁票结果由 Gofer 自己通知，主服务只更新 lock_state。
+    let db = Db::connect_memory().await.unwrap();
+    let state = AppState::new(db.clone());
+    let wid = make_watch(&db, true).await;
+
+    let hits: Arc<Mutex<usize>> = Arc::new(Mutex::new(0));
+    let cap = hits.clone();
+    async fn count_notify(State(cap): State<Arc<Mutex<usize>>>) -> StatusCode {
+        *cap.lock().unwrap() += 1;
+        StatusCode::ACCEPTED
+    }
+    let app = Router::new()
+        .route("/notify", post(count_notify))
+        .with_state(cap);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    db.bind_watch_channel(
+        &wid,
+        "xhs-local",
+        &json!({"group": "test-group", "agent_url": format!("http://{}", addr)}),
+    )
+    .await
+    .unwrap();
+
+    let app = api::router(state.clone());
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/agent/lock-result")
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(
+                    json!({
+                        "event_id": "evt_lock_result_1",
+                        "watch_id": wid,
+                        "movie_name": "奥德赛",
+                        "cinema_id": "37534",
+                        "cinema_name": "测试影院",
+                        "show_date": "2026-11-12",
+                        "result": "Ok",
+                        "summary": "已选座",
+                        "elapsed_sec": 1.2
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        db.lock_state(&wid, "37534").await.unwrap().unwrap().status,
+        "ok"
+    );
+
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert_eq!(
+        *hits.lock().unwrap(),
+        0,
+        "lock result must not be pushed to xhs/other channels"
+    );
+}
+
+#[tokio::test]
 async fn autolock_retries_once_then_reports_health_on_failure() {
     let db = Db::connect_memory().await.unwrap();
     let state = AppState::new(db.clone());
