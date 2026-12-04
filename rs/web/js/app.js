@@ -270,8 +270,7 @@
 
   function bindMovieDialog() {
     const dialog = document.getElementById('movie-dialog');
-    if (!dialog || dialog.dataset.bound) return;
-    dialog.dataset.bound = '1';
+    if (!dialog) return;
     const trigger = document.querySelector('[data-movie-open]');
     const search = dialog.querySelector('[data-movie-search]');
     const results = dialog.querySelector('[data-movie-results]');
@@ -279,18 +278,44 @@
     const label = document.querySelector('[data-movie-label]');
     const idEl = document.querySelector('[data-movie-id]');
     if (!trigger || !search || !results || !value || !label) return;
+
+    // #detail-root 每 5s 被 HTMX outerHTML 换掉，但弹窗本身在 root 外。
+    // dataset.bound 会让第二次 init 直接返回，闭包里缓存的 trigger/value/label
+    // 就指向了已脱离文档的旧节点；必须把表单侧节点重新接上。
+    if (dialog.dataset.bound) {
+      const state = dialog._movieState;
+      if (state) state.reconnect({ trigger: trigger, value: value, label: label, idEl: idEl });
+      return;
+    }
+    dialog.dataset.bound = '1';
+
     let seq = 0;
     let loaded = false;
+    let triggerEl = trigger;
+    let valueEl = value;
+    let labelEl = label;
+    let idElEl = idEl;
+
+    function bindTrigger() {
+      if (!triggerEl || triggerEl.dataset.movieTriggerBound) return;
+      triggerEl.dataset.movieTriggerBound = '1';
+      triggerEl.addEventListener('click', function () {
+        triggerEl.classList.remove('picker-error');
+        if (!dialog.open) dialog.showModal();
+        search.focus();
+        if (!loaded) load('');
+      });
+    }
 
     function typeLabel(t) {
       return t === 1 ? '热映' : t === 2 ? '即将' : t === 3 ? '经典' : t === 4 ? '搜索' : '';
     }
     function selectMovie(m) {
-      value.value = String(m.id);
-      label.textContent = m.name;
-      if (idEl) idEl.textContent = String(m.id);
-      trigger.classList.remove('picker-error');
-      markFormDirty(value);
+      valueEl.value = String(m.id);
+      labelEl.textContent = m.name;
+      if (idElEl) idElEl.textContent = String(m.id);
+      triggerEl.classList.remove('picker-error');
+      markFormDirty(valueEl);
       dialog.close();
     }
     function render(data) {
@@ -312,7 +337,7 @@
         main.appendChild(el('span', 'menu-row-sub mono',
           String(m.id) + (typeLabel(m.show_type) ? ' · ' + typeLabel(m.show_type) : '')));
         row.appendChild(main);
-        if (String(value.value) === String(m.id)) row.classList.add('selected');
+        if (String(valueEl.value) === String(m.id)) row.classList.add('selected');
         row.addEventListener('click', function () { selectMovie(m); });
         results.appendChild(row);
       });
@@ -334,22 +359,25 @@
         results.appendChild(el('div', 'menu-empty', '搜索失败，请稍后重试。'));
       }
     }
-    trigger.addEventListener('click', function () {
-      trigger.classList.remove('picker-error');
-      if (!dialog.open) dialog.showModal();
-      search.focus();
-      if (!loaded) load('');
-    });
     search.addEventListener('input', debounce(function () { load(search.value.trim()); }, 350));
     const close = dialog.querySelector('[data-movie-close]');
     if (close) close.addEventListener('click', function () { dialog.close(); });
     dialog.addEventListener('click', function (e) { if (e.target === dialog) dialog.close(); });
+    bindTrigger();
+    dialog._movieState = {
+      reconnect: function (refs) {
+        triggerEl = refs.trigger;
+        valueEl = refs.value;
+        labelEl = refs.label;
+        idElEl = refs.idEl;
+        bindTrigger();
+      }
+    };
   }
 
   function bindCinemaDialog() {
     const dialog = document.getElementById('cinema-dialog');
-    if (!dialog || dialog.dataset.bound) return;
-    dialog.dataset.bound = '1';
+    if (!dialog) return;
     const trigger = document.querySelector('[data-cinema-open]');
     const close = dialog.querySelector('[data-cinema-close]');
     const done = dialog.querySelector('[data-cinema-done]');
@@ -361,8 +389,22 @@
     const hint = dialog.querySelector('[data-cinema-hint]');
     const citySelect = dialog.querySelector('[data-cinema-city]');
     if (!trigger || !search || !results || !hidden || !label) return;
+
+    // 同 bindMovieDialog：弹窗在 #detail-root 外，轮询只换表单，不换弹窗。
+    // 重连到当前表单节点，并从服务端刚渲染的 hidden 值恢复已选影院。
+    if (dialog.dataset.bound) {
+      const state = dialog._cinemaState;
+      if (state) state.reconnect({ trigger: trigger, hidden: hidden, chips: chips, label: label });
+      return;
+    }
+    dialog.dataset.bound = '1';
+
     const selected = new Map();
     let seq = 0;
+    let triggerEl = trigger;
+    let hiddenEl = hidden;
+    let chipsEl = chips;
+    let labelEl = label;
 
     if (citySelect) {
       CITIES.forEach(function (c) {
@@ -379,24 +421,44 @@
     function rowFor(id) {
       return rows().find(function (r) { return String(r.dataset.id) === String(id); });
     }
+    function bindTrigger() {
+      if (!triggerEl || triggerEl.dataset.cinemaTriggerBound) return;
+      triggerEl.dataset.cinemaTriggerBound = '1';
+      triggerEl.addEventListener('click', function () {
+        triggerEl.classList.remove('picker-error');
+        if (!dialog.open) dialog.showModal();
+        sync();
+        search.focus();
+      });
+    }
     // 以隐藏字段为准恢复已选影院：即使服务端渲染的列表里暂时没有某个影院，
     // 也不会把它从选择里丢掉。
-    (hidden.value || '').split(',').map(function (s) { return s.trim(); })
-      .filter(Boolean).forEach(function (id) {
-        const row = rowFor(id);
-        selected.set(String(id), row ? (row.dataset.name || id) : id);
+    function restoreFromHidden() {
+      const prev = new Map(selected);
+      selected.clear();
+      (hiddenEl.value || '').split(',').map(function (s) { return s.trim(); })
+        .filter(Boolean).forEach(function (id) {
+          const row = rowFor(id);
+          selected.set(String(id), row ? (row.dataset.name || id) : (prev.get(String(id)) || id));
+        });
+    }
+    function syncChecks() {
+      rows().forEach(function (row) {
+        const cb = row.querySelector('input[type=checkbox]');
+        if (cb) cb.checked = selected.has(String(row.dataset.id));
       });
+    }
     function sync() {
-      hidden.value = Array.from(selected.keys()).join(',');
+      hiddenEl.value = Array.from(selected.keys()).join(',');
       if (selected.size === 0) {
-        label.textContent = '选择影院';
+        labelEl.textContent = '选择影院';
       } else if (selected.size === 1) {
-        label.textContent = Array.from(selected.values())[0];
+        labelEl.textContent = Array.from(selected.values())[0];
       } else {
-        label.textContent = '已选 ' + selected.size + ' 家';
+        labelEl.textContent = '已选 ' + selected.size + ' 家';
       }
-      if (chips) {
-        chips.textContent = '';
+      if (chipsEl) {
+        chipsEl.textContent = '';
         selected.forEach(function (name, id) {
           const chip = el('button', 'chip', name + ' ×');
           chip.type = 'button';
@@ -409,12 +471,12 @@
               if (cb) cb.checked = false;
             }
             sync();
-            markFormDirty(hidden);
+            markFormDirty(hiddenEl);
           });
-          chips.appendChild(chip);
+          chipsEl.appendChild(chip);
         });
       }
-      if (hidden.value) trigger.classList.remove('picker-error');
+      if (hiddenEl.value) triggerEl.classList.remove('picker-error');
       if (hint) hint.textContent = selected.size ? '已选 ' + selected.size + ' 家影院' : '可多选；支持猫眼影院搜索';
     }
     function bindRow(row) {
@@ -425,18 +487,12 @@
         const name = row.dataset.name || id;
         if (cb.checked) selected.set(id, name); else selected.delete(id);
         sync();
-        markFormDirty(hidden);
+        markFormDirty(hiddenEl);
       });
     }
-    rows().forEach(function (row) {
-      const cb = row.querySelector('input[type=checkbox]');
-      const id = String(row.dataset.id);
-      if (cb) {
-        if (selected.has(id)) cb.checked = true;
-        else if (cb.checked) selected.set(id, row.dataset.name || id);
-      }
-      bindRow(row);
-    });
+    restoreFromHidden();
+    syncChecks();
+    rows().forEach(bindRow);
     function renderRemote(list) {
       results.querySelectorAll('[data-remote-cinema]').forEach(function (n) { n.remove(); });
       const existing = new Set(rows().filter(function (r) { return !r.dataset.remoteCinema; })
@@ -503,16 +559,23 @@
         remoteSearch(search.value.trim());
       });
     }
-    trigger.addEventListener('click', function () {
-      trigger.classList.remove('picker-error');
-      if (!dialog.open) dialog.showModal();
-      sync();
-      search.focus();
-    });
     if (close) close.addEventListener('click', function () { dialog.close(); });
     if (done) done.addEventListener('click', function () { dialog.close(); });
     dialog.addEventListener('click', function (e) { if (e.target === dialog) dialog.close(); });
+    bindTrigger();
     sync();
+    dialog._cinemaState = {
+      reconnect: function (refs) {
+        triggerEl = refs.trigger;
+        hiddenEl = refs.hidden;
+        chipsEl = refs.chips;
+        labelEl = refs.label;
+        restoreFromHidden();
+        syncChecks();
+        bindTrigger();
+        sync();
+      }
+    };
   }
 
   // ---------------- hotel-style date range dialog ----------------
