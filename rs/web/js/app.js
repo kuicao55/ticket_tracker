@@ -886,24 +886,35 @@
           segments.forEach(function (seg) {
             const hours = Array.from(seg.selected).sort(function (a, b) { return a - b; });
             if (!hours.length) return;
+            // 先把选中的小时压成连续区间 [start_hour, end_hour)
+            const runs = [];
             let runStart = hours[0];
             let prev = hours[0];
-            function push() {
-              intervals.push({
-                start_date: seg.start, start_hour: runStart,
-                end_date: seg.end, end_hour: Math.min(24, prev + 1)
-              });
-            }
             for (let i = 1; i < hours.length; i++) {
               if (hours[i] === prev + 1) {
                 prev = hours[i];
               } else {
-                push();
+                runs.push([runStart, prev + 1]);
                 runStart = hours[i];
                 prev = hours[i];
               }
             }
-            push();
+            runs.push([runStart, prev + 1]);
+            // 日期段内每一天都应用这组小时；不能合并成一个跨天连续区间，
+            // 否则 12-19~12-20 + 13-20 点会变成 12-19 13:00 到 12-20 20:00。
+            const startDate = parseDateInput(seg.start);
+            const endDate = parseDateInput(seg.end);
+            if (!startDate || !endDate) return;
+            const endTime = endDate.getTime();
+            for (let day = startDate; day.getTime() <= endTime; day.setDate(day.getDate() + 1)) {
+              const dateStr = localDateInput(day);
+              runs.forEach(function (run) {
+                intervals.push({
+                  start_date: dateStr, start_hour: run[0],
+                  end_date: dateStr, end_hour: Math.min(24, run[1])
+                });
+              });
+            }
           });
           obj = { type: 'intervals', intervals: intervals };
         }
@@ -933,12 +944,40 @@
         dailySelected = new Set(initial.hours.map(Number));
         setMode('daily');
       } else if (initial && initial.type === 'intervals' && Array.isArray(initial.intervals) && initial.intervals.length) {
+        // interval 语义是连续区间；按天展开成小时集合，再把“连续且小时相同”的日期
+        // 合并回一个日期段，这样多天日期段不会显示成一堆单天段。
+        const byDate = new Map();
         initial.intervals.forEach(function (it) {
-          const hours = [];
-          for (let h = it.start_hour; h < it.end_hour; h++) hours.push(h);
-          if (!hours.length) hours.push(Number(it.start_hour));
-          createSegment(it.start_date, it.end_date, hours);
+          const start = parseDateInput(it.start_date);
+          const end = parseDateInput(it.end_date);
+          if (!start || !end) return;
+          const startHour = Number(it.start_hour);
+          const endHour = Number(it.end_hour);
+          const endTime = end.getTime();
+          for (let day = new Date(start); day.getTime() <= endTime; day.setDate(day.getDate() + 1)) {
+            const ds = localDateInput(day);
+            const lo = ds === it.start_date ? startHour : 0;
+            const hi = ds === it.end_date ? endHour : 24;
+            if (hi <= lo) continue;
+            let set = byDate.get(ds);
+            if (!set) { set = new Set(); byDate.set(ds, set); }
+            for (let h = lo; h < Math.min(24, hi); h++) set.add(h);
+          }
         });
+        const loaded = [];
+        Array.from(byDate.keys()).sort().forEach(function (ds) {
+          const hours = Array.from(byDate.get(ds)).sort(function (a, b) { return a - b; });
+          if (!hours.length) return;
+          const hoursKey = hours.join(',');
+          const last = loaded[loaded.length - 1];
+          if (last && last.hoursKey === hoursKey) {
+            const next = parseDateInput(last.end);
+            next.setDate(next.getDate() + 1);
+            if (localDateInput(next) === ds) { last.end = ds; return; }
+          }
+          loaded.push({ start: ds, end: ds, hours: hours, hoursKey: hoursKey });
+        });
+        loaded.forEach(function (s) { createSegment(s.start, s.end, s.hours); });
         setMode('dates');
       } else {
         setMode('all');

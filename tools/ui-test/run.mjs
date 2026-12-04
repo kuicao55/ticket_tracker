@@ -260,10 +260,14 @@ async function runTests({ base, db, password, chrome }) {
     check('D3. 换块后“应用”生效，日期段更新',
       segLabel.includes(d1) && segLabel.includes(d2), segLabel);
     const spec = JSON.parse(await page.locator('[data-time-value]').inputValue());
-    check('D4. hidden time_spec 变为 intervals',
+    const expectDays = Math.round((Date.parse(d2) - Date.parse(d1)) / 86400000) + 1;
+    check('D4. 多天日期段按天展开为 intervals（不是跨天连续区间）',
       spec.type === 'intervals'
+        && spec.intervals.length === expectDays
+        && spec.intervals.every((it) => it.start_date === it.end_date
+          && it.start_hour === 19 && it.end_hour === 22)
         && spec.intervals[0].start_date === d1
-        && spec.intervals[0].end_date === d2,
+        && spec.intervals[spec.intervals.length - 1].start_date === d2,
       JSON.stringify(spec));
 
     // ---------- E. 保存时间并验证刷新后回显 ----------
